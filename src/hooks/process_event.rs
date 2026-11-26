@@ -1,14 +1,23 @@
 use crate::{
     game::{
-        core::{FString, UFunction, UObject, UObjectExt},
+        core::{FString, GClass, UFunction, UObject, UObjectExt},
         sfxgame::{FSFXOnlineMOTDInfo, USFXOnlineComponentUI},
+        sfxonlinefoundation::USFXSFHandler_PCEANetworking,
     },
-    hooks::pattern::find_pattern,
+    hooks::{
+        auth_hook::{
+            hook_online_component, hook_online_component_blaze, hook_online_component_origin,
+        },
+        pattern::find_pattern,
+    },
 };
 use log::debug;
 use minhook::MinHook;
 use serde::{Deserialize, Serialize};
-use std::{os::raw::c_void, sync::LazyLock};
+use std::{
+    os::raw::c_void,
+    sync::{mpsc::Sender, LazyLock},
+};
 
 type ProcessEventFn =
     unsafe extern "thiscall" fn(*mut UObject, *mut UFunction, *mut c_void, *mut c_void);
@@ -116,6 +125,9 @@ pub unsafe fn process_event(
     original_fn(this, func, params, result);
 }
 
+pub static mut PROCESS_EVENT_CALLS_SENDER: Option<Sender<String>> = None;
+pub static mut HOOKED_CONNECT_BLAZE: bool = false;
+
 /// Hooked ProcessEvent function that allows extending the games
 /// behavior by listing for specific events
 ///
@@ -130,5 +142,51 @@ pub unsafe extern "thiscall" fn fake_process_event(
     params: *mut c_void,
     result: *mut c_void,
 ) {
+    // Ensure func is not null
+    let func_ref = match func.as_ref() {
+        Some(value) => value,
+        None => {
+            process_event(object, func, params, result);
+            return;
+        }
+    };
+
+    // Find the full name of the function that was called
+    let name = func_ref.as_object_ref().get_full_name();
+
+    // Post online initialization we can perform our origin disabling hook
+    if name == "Function Engine.OnlineSubsystem.PostInit" {
+        hook_online_component();
+    }
+
+    if let Some(tx) = &PROCESS_EVENT_CALLS_SENDER {
+        tx.send(name);
+    }
+
     process_event(object, func, params, result);
+}
+
+type RequestAuthTokenFn = unsafe extern "system" fn(*mut c_void);
+type DeliverFn = unsafe extern "stdcall" fn(*mut c_void, u32, *const FString);
+
+static ORIGINAL_REQUEST_AUTH_TOKEN: LazyLock<(RequestAuthTokenFn, RequestAuthTokenFn)> =
+    LazyLock::new(|| unsafe {
+        let target_addr = 0x00B80540;
+        let target_fn: RequestAuthTokenFn = std::mem::transmute(target_addr);
+        let original = MinHook::create_hook(target_fn as _, fake_request_auth_token as _)
+            .expect("failed to create hook");
+        let original: RequestAuthTokenFn = std::mem::transmute(original);
+        (original, target_fn)
+    });
+
+#[no_mangle]
+pub unsafe extern "thiscall" fn fake_request_auth_token(this: *mut c_void) {
+    let deliver_fn: DeliverFn = std::mem::transmute(0x00B71FC0);
+    let str = FString::from_str_with_null("TEST\0");
+    deliver_fn(this, 1, &str);
+}
+
+pub unsafe fn hook_request_auth_token() {
+    let (_, target) = *ORIGINAL_REQUEST_AUTH_TOKEN;
+    MinHook::enable_hook(target as *mut c_void).expect("failed to enable auth token hook");
 }

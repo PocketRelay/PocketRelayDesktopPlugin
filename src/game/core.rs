@@ -1,17 +1,38 @@
 use std::{
     char::decode_utf16,
-    ffi::CStr,
+    ffi::{CStr, CString},
     fmt::{Debug, Display},
     marker::PhantomData,
     mem::ManuallyDrop,
     os::raw::{c_char, c_int, c_uchar, c_uint, c_ulong, c_ushort, c_void},
     str::FromStr,
+    sync::LazyLock,
 };
+
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
 /// Static memory address for the game objects
 static GAME_OBJECT_OFFSET: u32 = 0x01AB5634;
 
 type GameObjectsArray = TArray<*mut UObject>;
+
+pub trait GClass: Sized {
+    // Index of the class object within the global objects array
+    const G_STATIC_INDEX: usize;
+
+    /// Looks up the static class object
+    unsafe fn static_class() -> Option<*mut UClass> {
+        let class = get_global_object(Self::G_STATIC_INDEX)?;
+        Some(class.cast())
+    }
+
+    /// Finds the first instance of the class
+    unsafe fn find_object() -> Option<*mut Self> {
+        let class = Self::static_class()?;
+        let instance = find_object_by_type(class)?;
+        Some(instance.cast())
+    }
+}
 
 /// Obtains a mutable reference to the global [TArray] of objects
 ///
@@ -87,6 +108,51 @@ pub struct TArray<T> {
     _type: PhantomData<::std::cell::UnsafeCell<T>>,
 }
 
+// Define matching function pointer signatures
+pub type MallocFn = unsafe extern "C" fn(usize) -> *mut c_void;
+pub type ReallocFn = unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void;
+pub type FreeFn = unsafe extern "C" fn(*mut c_void);
+
+pub struct GameAllocator {
+    pub malloc: MallocFn,
+    pub realloc: ReallocFn,
+    pub free: FreeFn,
+}
+
+impl GameAllocator {
+    pub unsafe fn load() -> Result<Self, &'static str> {
+        let module_name = CString::new("MSVCR90.dll").unwrap();
+        let handle = GetModuleHandleA(module_name.as_ptr() as *const u8);
+
+        if handle.is_null() {
+            return Err("Failed to get handle to MSVCR90.dll");
+        }
+
+        // Helper closure to load a symbol
+        let get_symbol = |name: &str| -> Result<*const c_void, &'static str> {
+            let c_name = CString::new(name).unwrap();
+            let addr = GetProcAddress(handle, c_name.as_ptr() as *const u8);
+            match addr {
+                Some(func) => Ok(func as *const c_void),
+                None => Err("Failed to resolve function address"),
+            }
+        };
+
+        let malloc_ptr = get_symbol("malloc")?;
+        let realloc_ptr = get_symbol("realloc")?;
+        let free_ptr = get_symbol("free")?;
+
+        Ok(Self {
+            malloc: std::mem::transmute(malloc_ptr),
+            realloc: std::mem::transmute(realloc_ptr),
+            free: std::mem::transmute(free_ptr),
+        })
+    }
+}
+
+static GAME_ALLOCATOR: LazyLock<GameAllocator> =
+    LazyLock::new(|| unsafe { GameAllocator::load().expect("failed to obtain allocator") });
+
 impl<T> TArray<T> {
     /// Constructor to create a new array
     pub const fn new() -> Self {
@@ -100,8 +166,7 @@ impl<T> TArray<T> {
 
     /// Constructs a [TArray] with an initial capacity
     pub fn with_capacity(capacity: usize) -> Self {
-        let layout = std::alloc::Layout::array::<T>(capacity).unwrap();
-        let data = unsafe { std::alloc::alloc(layout) as *mut T };
+        let data = unsafe { (GAME_ALLOCATOR.malloc)(size_of::<T>() * capacity) as *mut T };
         if data.is_null() {
             panic!("Allocation failed");
         }
@@ -222,40 +287,35 @@ impl<T> TArray<T> {
 
         // Allocate array memory the new capacity
         let new_data = unsafe {
-            let layout = std::alloc::Layout::array::<T>(new_capacity as usize).unwrap();
-            let new_data = std::alloc::alloc(layout) as *mut T;
-            if new_data.is_null() {
-                panic!("Allocation failed");
-            }
-            new_data
+            (GAME_ALLOCATOR.realloc)(self.data.cast(), size_of::<T>() * new_capacity as usize)
         };
-
-        // Copy old data to the new allocation
-        unsafe {
-            if !self.data.is_null() {
-                std::ptr::copy_nonoverlapping(self.data, new_data, self.count as usize);
-
-                // Deallocate the old memory
-                std::alloc::dealloc(
-                    self.data as *mut u8,
-                    std::alloc::Layout::array::<T>(self.capacity as usize).unwrap(),
-                );
-            }
-            self.data = new_data;
+        if new_data.is_null() {
+            panic!("Allocation failed");
         }
 
+        self.data = new_data.cast();
         self.capacity = new_capacity;
+    }
+
+    pub fn clear(&mut self) {
+        if !self.data.is_null() {
+            unsafe {
+                (GAME_ALLOCATOR.free)(self.data.cast());
+            }
+        }
+
+        self.count = 0;
+        self.capacity = 0;
     }
 }
 
 impl<T> Drop for TArray<T> {
     fn drop(&mut self) {
-        if !self.data.is_null() {
-            // Create a Vec from the raw parts so Rust can clean it up
-            unsafe {
-                Vec::from_raw_parts(self.data, self.count as usize, self.capacity as usize);
-            }
-        }
+        // if !self.data.is_null() {
+        //     unsafe {
+        //         (GAME_ALLOCATOR.free)(self.data.cast());
+        //     }
+        // }
     }
 }
 
@@ -397,6 +457,14 @@ impl FString {
         );
 
         let value = value.encode_utf16().collect::<TArray<_>>();
+        FString(value)
+    }
+
+    pub fn from_str_without_null(value: &str) -> FString {
+        let value = value
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<TArray<_>>();
         FString(value)
     }
 }
@@ -690,7 +758,14 @@ impl UObjectExt for UFunction {
     }
 }
 
+// #[repr(C)]
+// pub struct FScriptDelegate {
+//     pub unknown_data_00: [c_uchar; 12usize],
+// }
+
 #[repr(C)]
 pub struct FScriptDelegate {
-    pub unknown_data_00: [c_uchar; 12usize],
+    pub object: *mut UObject,
+    pub function_name: FName,
+    // pub unknown_data_00: [c_uchar; 12usize],
 }

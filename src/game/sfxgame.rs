@@ -10,6 +10,7 @@ use std::{
     ptr::null_mut,
 };
 
+#[macro_export]
 macro_rules! define_method {
     ($func_name:ident, $fn_index:expr, $( $arg_name:ident : $arg_type:ty ),*) => {
         #[allow(clippy::missing_safety_doc)]
@@ -17,6 +18,8 @@ macro_rules! define_method {
             &mut self,
             $( $arg_name: $arg_type ),*
         ) {
+            use $crate::game::core::*;
+
             /// Generated structure to hold the function params
             #[repr(C)]
             #[allow(non_camel_case_types)]
@@ -24,7 +27,7 @@ macro_rules! define_method {
                 $( $arg_name: $arg_type ),*
             }
 
-            static mut FN_PTR: *mut UFunction = null_mut();
+            static mut FN_PTR: *mut UFunction = std::ptr::null_mut();
 
             // Create the function object pointer if not initialized
             if FN_PTR.is_null() {
@@ -40,7 +43,7 @@ macro_rules! define_method {
                 $( $arg_name ),*
             };
 
-            process_event(
+            $crate::hooks::process_event::process_event(
                 self as *const _ as *mut _,
                 FN_PTR,
                 &mut params as *const _ as *mut _,

@@ -1,6 +1,8 @@
 use log::debug;
 
-use crate::hooks::auth_hook::hook_online_component;
+use crate::hooks::{
+    auth_hook::hook_online_component_origin, process_event::hook_request_auth_token,
+};
 
 pub mod auth_hook;
 pub mod connect;
@@ -17,6 +19,6 @@ pub unsafe fn apply_hooks() {
     connect::hook();
     debug!("apply process event hook");
     process_event::hook_process_event();
-    hook_online_component();
+    hook_request_auth_token();
     debug!("all hooks applied")
 }

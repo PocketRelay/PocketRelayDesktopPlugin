@@ -2,10 +2,19 @@
 
 use anyhow::Context;
 use log::error;
-use std::{net::SocketAddrV4, path::Path, str::FromStr, time::Duration};
+use std::{
+    io::{BufWriter, Write},
+    net::SocketAddrV4,
+    path::Path,
+    str::FromStr,
+    time::Duration,
+};
 use windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
 
-use crate::rpc::{initialize_rpc, initialize_services};
+use crate::{
+    hooks::process_event::PROCESS_EVENT_CALLS_SENDER,
+    rpc::{initialize_rpc, initialize_services},
+};
 
 pub mod game;
 pub mod hooks;
@@ -14,6 +23,7 @@ pub mod threads;
 
 /// Constant storing the application version
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const LOG_PROCESS_EVENT_CALLS: bool = true;
 
 /// Handles the plugin being attached to the game
 fn attach() {
@@ -32,6 +42,29 @@ fn attach() {
         .init();
 
     log_panics::init();
+
+    if LOG_PROCESS_EVENT_CALLS {
+        let (tx, rx) = std::sync::mpsc::channel();
+        unsafe { PROCESS_EVENT_CALLS_SENDER = Some(tx) };
+
+        std::thread::spawn(move || {
+            let mut rx = rx;
+            let file = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .write(true)
+                .open("process_event_log.txt")
+                .unwrap();
+            let mut writer = BufWriter::new(file);
+
+            while let Ok(event) = rx.recv() {
+                writer.write_all(event.as_bytes()).unwrap();
+                writer.write(b"\n").unwrap();
+            }
+
+            writer.flush().unwrap();
+        });
+    }
 
     // Apply hooks
     std::thread::spawn(|| {

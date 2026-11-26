@@ -1,3 +1,8 @@
+use crate::{
+    define_method,
+    game::core::{FString, GClass},
+};
+
 use super::core::{FName, FScriptDelegate, TArray, UObject};
 use std::os::raw::{c_uchar, c_ulong, c_void};
 
@@ -17,6 +22,43 @@ pub struct USFXOnlineComponent {
 pub struct FSFXOnlineSubscriberEventType {
     pub event_callback: FName,
     pub event_type: c_uchar,
+}
+
+#[repr(C, packed(4))]
+pub struct USFXOnlineComponentBlaze {
+    pub _base: USFXOnlineComponent,
+}
+
+#[repr(C, packed(4))]
+pub struct USFXOnlineComponentBlazeLogin {
+    pub _base: USFXOnlineComponentBlaze,
+}
+
+#[repr(C, packed(4))]
+pub struct FAutoConnectAccount {
+    pub email: FString,
+    pub password: FString,
+}
+
+impl USFXOnlineComponentBlazeLogin {
+    define_method!(connect, 37296, connect_mode: c_uchar);
+
+    define_method!(on_origin_auth_key_available_callback, 37420, success: c_ulong, auth_key: FString);
+}
+
+impl GClass for USFXOnlineComponentBlazeLogin {
+    const G_STATIC_INDEX: usize = 2069;
+}
+
+#[repr(C, packed(4))]
+pub struct USFXSFHandler_PCEANetworking {}
+
+impl USFXSFHandler_PCEANetworking {
+    define_method!(submit_nucleus_login, 78540, email: FString, password: FString, return_code: u8);
+}
+
+impl GClass for USFXSFHandler_PCEANetworking {
+    const G_STATIC_INDEX: usize = 1946;
 }
 
 // Class SFXOnlineFoundation.SFXOnlineComponentOrigin
@@ -68,4 +110,8 @@ pub struct USFXOnlineComponentOrigin {
     // unsigned long                                      mIsOnline : 1;                                    		// 0x018C (0x0004) [0x0000000000001000] [0x00000400] ( CPF_Native )
     // unsigned long                                      mPendingInviteJoin : 1;                           		// 0x018C (0x0004) [0x0000000000001000] [0x00000800] ( CPF_Native )
     // unsigned char                                      mPresenceState;
+}
+
+impl GClass for USFXOnlineComponentOrigin {
+    const G_STATIC_INDEX: usize = 2055;
 }
